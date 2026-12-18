@@ -1,0 +1,513 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>N×N×N 큐브 섞고 맞추기</title>
+<meta name="claude:search" content="원하는 크기(1~100,000)를 입력하면 N×N×N 정육면체 큐브를 만들어 섞는 과정과 맞추는 과정을 3D 애니메이션으로 보여주는 사이트입니다. 마우스로 카메라를 돌리고 휠로 확대 축소하며, 멈추기와 리셋, 영상 저장 기능이 있고 화면 아래에 맞추느라 돌린 횟수가 표시됩니다. 루빅스 큐브 시뮬레이터와 비슷합니다.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{
+  --bg:#eceef3;--fg:#171a21;--muted:#5d6472;--track:#cfd3dc;--panel:#f8f9fb;--accent:#e5412d;
+  color-scheme:light;box-sizing:border-box;
+  padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){--bg:#0c0e13;--fg:#eef0f5;--muted:#99a1b0;--track:#2a2e39;--panel:#161922;--accent:#ff6a4f;color-scheme:dark}
+}
+:root[data-theme="dark"]{--bg:#0c0e13;--fg:#eef0f5;--muted:#99a1b0;--track:#2a2e39;--panel:#161922;--accent:#ff6a4f;color-scheme:dark}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--fg);font-family:"Pretendard","Noto Sans KR","Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif;overflow:hidden}
+#stage{position:fixed;inset:0}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+#panel{position:fixed;top:calc(10px + env(safe-area-inset-top,0px));left:10px;right:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center;pointer-events:none}
+#panel>*{pointer-events:auto}
+.box{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:center;background:var(--panel);border:1px solid var(--track);border-radius:10px;padding:8px 12px}
+label{font-size:13px;color:var(--muted);display:flex;align-items:center;gap:6px}
+input[type=number]{width:74px;font:inherit;font-size:14px;color:var(--fg);background:var(--bg);border:1px solid var(--track);border-radius:6px;padding:5px 6px}
+input[type=checkbox]{accent-color:var(--accent)}
+button{font:inherit;font-size:14px;font-weight:700;color:#fff;background:var(--accent);border:0;border-radius:6px;padding:7px 14px;cursor:pointer}
+button.sec{color:var(--fg);background:transparent;border:1px solid var(--muted);font-weight:600}
+button:disabled{opacity:.4;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#hint{flex-basis:100%;text-align:center;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;text-shadow:0 0 6px var(--bg)}
+#hud{position:fixed;left:0;right:0;bottom:0;padding:12px 20px calc(16px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;align-items:center;gap:7px;pointer-events:none}
+#label{font-size:14px;color:var(--muted)}
+#count{font-size:clamp(38px,9vw,72px);font-weight:800;line-height:1;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+#bar{width:min(560px,86vw);height:4px;background:var(--track);border-radius:2px;overflow:hidden}
+#fill{height:100%;width:0;background:var(--accent)}
+#status{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums;min-height:18px;text-align:center}
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<div id="panel">
+  <div class="box">
+    <label>크기 N<input id="n" type="number" min="1" max="100000" value="100"></label>
+    <label>섞는 횟수<input id="m" type="number" min="1" max="1000" placeholder="자동"></label>
+    <label>맞추는 시간(초)<input id="t" type="number" min="5" max="300" value="30"></label>
+    <button id="go" type="button">시작</button>
+  </div>
+  <div class="box">
+    <button id="pause" class="sec" type="button" disabled>멈추기</button>
+    <button id="reset" class="sec" type="button">리셋</button>
+    <button id="save" class="sec" type="button" disabled>영상 저장</button>
+    <label><input id="snd" type="checkbox" checked>소리</label>
+    <label><input id="auto" type="checkbox">자동 회전</label>
+  </div>
+  <div id="hint"></div>
+</div>
+<div id="hud">
+  <div id="label">큐브를 맞추느라 돌린 횟수</div>
+  <div id="count">0</div>
+  <div id="bar"><div id="fill"></div></div>
+  <div id="status"></div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function(){
+const COLORS=[0xd62828,0xf77f00,0xf5f5f5,0xfcd400,0x1f9d3a,0x1d5fd1];
+const S=0.88,OFF=0.55,PI2=Math.PI/2,CAP=100,MAXN=100000;
+const $=id=>document.getElementById(id);
+const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+const ease=x=>x<.5?4*x*x*x:1-Math.pow(-2*x+2,3)/2;
+const fmt=n=>n.toLocaleString('ko-KR');
+
+const stage=$('stage');
+const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
+stage.appendChild(renderer.domElement);
+const cv=renderer.domElement;
+const scene=new THREE.Scene();
+const camera=new THREE.PerspectiveCamera(45,1,1,1000);
+scene.add(new THREE.AmbientLight(0xffffff,0.62));
+const l1=new THREE.DirectionalLight(0xffffff,0.75);l1.position.set(120,200,160);scene.add(l1);
+const l2=new THREE.DirectionalLight(0xffffff,0.3);l2.position.set(-160,-80,-120);scene.add(l2);
+
+let N=0,H,T,P,U,V,Nn,M,Mc,inst,cub,body,dirty=false;
+const col=new THREE.Color();
+function dispose(o){if(!o)return;scene.remove(o);o.geometry.dispose();o.material.dispose();}
+
+/* huge cubes: nothing is stored per sticker; each pixel traces its sticker back through the move list */
+const bigOK=!!renderer.capabilities.isWebGL2||!!renderer.extensions.get('OES_texture_float');
+const dummyTex=new THREE.DataTexture(new Float32Array(4),1,1,THREE.RGBAFormat,THREE.FloatType);
+dummyTex.minFilter=dummyTex.magFilter=THREE.NearestFilter;dummyTex.generateMipmaps=false;dummyTex.needsUpdate=true;
+const bigU={uInvProj:{value:camera.projectionMatrixInverse},uCam:{value:camera.matrixWorld},uN:{value:100},uMoves:{value:dummyTex},uMW:{value:1},uK:{value:0},uHas:{value:0},uPmv:{value:new THREE.Vector4()},uAng:{value:0},uPix:{value:0.001}};
+const FS=[
+'#define MAXM 300',
+'precision highp float;',
+'uniform mat4 uInvProj;uniform mat4 uCam;',
+'uniform float uN;uniform float uMW;uniform float uK;uniform float uHas;uniform float uAng;uniform float uPix;',
+'uniform vec4 uPmv;uniform sampler2D uMoves;',
+'varying vec2 vUv;',
+'const float HH=50.0;',
+'vec3 rotG(vec3 v,float a,float c,float s){',
+'  if(a<0.5) return vec3(v.x,c*v.y-s*v.z,s*v.y+c*v.z);',
+'  if(a<1.5) return vec3(c*v.x+s*v.z,v.y,c*v.z-s*v.x);',
+'  return vec3(c*v.x-s*v.y,s*v.x+c*v.y,v.z);',
+'}',
+'float comp(vec3 v,float a){return a<0.5?v.x:(a<1.5?v.y:v.z);}',
+'vec3 setc(vec3 v,float a,float x){if(a<0.5)v.x=x;else if(a<1.5)v.y=x;else v.z=x;return v;}',
+'float boxHit(vec3 ro,vec3 rd,vec3 bmin,vec3 bmax,out vec3 nrm){',
+'  vec3 inv=1.0/rd;',
+'  vec3 t0=(bmin-ro)*inv;vec3 t1=(bmax-ro)*inv;',
+'  vec3 tm=min(t0,t1);vec3 tx=max(t0,t1);',
+'  float tn=max(max(tm.x,tm.y),tm.z);float tf=min(min(tx.x,tx.y),tx.z);',
+'  if(tm.x>=tm.y&&tm.x>=tm.z) nrm=vec3(-sign(rd.x),0.0,0.0);',
+'  else if(tm.y>=tm.z) nrm=vec3(0.0,-sign(rd.y),0.0);',
+'  else nrm=vec3(0.0,0.0,-sign(rd.z));',
+'  return (tn<=tf&&tn>0.0)?tn:1e9;',
+'}',
+'vec3 faceCol(vec3 n){',
+'  if(n.x>0.5) return vec3(0.839,0.157,0.157);',
+'  if(n.x<-0.5) return vec3(0.969,0.498,0.0);',
+'  if(n.y>0.5) return vec3(0.96,0.96,0.96);',
+'  if(n.y<-0.5) return vec3(0.988,0.831,0.0);',
+'  if(n.z>0.5) return vec3(0.122,0.616,0.227);',
+'  return vec3(0.114,0.373,0.82);',
+'}',
+'vec3 traceBack(vec3 q,vec3 nr){',
+'  for(int i=MAXM-1;i>=0;i--){',
+'    if(float(i)>=uK) continue;',
+'    vec4 m=texture2D(uMoves,vec2((float(i)+0.5)/uMW,0.5));',
+'    float l=comp(q,m.x)+(uN-1.0)*0.5;',
+'    if(l>=m.y-0.1&&l<=m.z+0.1){q=rotG(q,m.x,0.0,-m.w);nr=rotG(nr,m.x,0.0,-m.w);}',
+'  }',
+'  return nr;',
+'}',
+'void main(){',
+'  vec4 v=uInvProj*vec4(vUv*2.0-1.0,1.0,1.0);',
+'  vec3 rd=normalize((uCam*vec4(normalize(v.xyz/v.w),0.0)).xyz);',
+'  vec3 ro=uCam[3].xyz;',
+'  float cs=2.0*HH/uN;',
+'  float bt=1e9;float t;vec3 bn=vec3(0.0);vec3 bp=vec3(0.0);vec3 bw=vec3(0.0);float kind=0.0;vec3 n1;',
+'  if(uHas<0.5){',
+'    t=boxHit(ro,rd,vec3(-HH),vec3(HH),n1);',
+'    if(t<bt){bt=t;bn=n1;bw=n1;bp=ro+rd*t;kind=1.0;}',
+'  }else{',
+'    float a=uPmv.x;float xl=-HH+uPmv.y*cs;float xh=-HH+(uPmv.z+1.0)*cs;',
+'    if(uPmv.y>0.5){',
+'      t=boxHit(ro,rd,vec3(-HH),setc(vec3(HH),a,xl),n1);',
+'      if(t<bt){bt=t;bn=n1;bw=n1;bp=ro+rd*t;kind=comp(n1,a)>0.5?2.0:1.0;}',
+'    }',
+'    if(uPmv.z<uN-1.5){',
+'      t=boxHit(ro,rd,setc(vec3(-HH),a,xh),vec3(HH),n1);',
+'      if(t<bt){bt=t;bn=n1;bw=n1;bp=ro+rd*t;kind=comp(n1,a)<-0.5?2.0:1.0;}',
+'    }',
+'    float c=cos(uAng);float s=sin(uAng);',
+'    vec3 rol=rotG(ro,a,c,-s);vec3 rdl=rotG(rd,a,c,-s);',
+'    t=boxHit(rol,rdl,setc(vec3(-HH),a,xl),setc(vec3(HH),a,xh),n1);',
+'    if(t<bt){',
+'      bt=t;bn=n1;bw=rotG(n1,a,c,s);bp=rol+rdl*t;kind=1.0;',
+'      float ca=comp(n1,a);',
+'      if(ca<-0.5&&uPmv.y>0.5) kind=2.0;',
+'      if(ca>0.5&&uPmv.z<uN-1.5) kind=2.0;',
+'    }',
+'  }',
+'  if(bt>1e8){gl_FragColor=vec4(0.0);return;}',
+'  vec3 col=vec3(0.02);',
+'  if(kind<1.5){',
+'    vec3 cvec=(bp+HH)/cs;',
+'    vec3 ci=clamp(floor(cvec),0.0,uN-1.0);',
+'    vec3 q=ci-(uN-1.0)*0.5;',
+'    q=q*(1.0-abs(bn))+bn*(uN-1.0)*0.5;',
+'    col=faceCol(traceBack(q,bn));',
+'    vec3 fr=fract(cvec);vec2 f2=fr.xy;',
+'    if(abs(bn.x)>0.5) f2=fr.yz; else if(abs(bn.y)>0.5) f2=fr.xz;',
+'    float e=min(min(f2.x,1.0-f2.x),min(f2.y,1.0-f2.y));',
+'    float fade=clamp((cs/(bt*uPix)-3.0)/5.0,0.0,1.0);',
+'    if(e<0.06) col*=1.0-0.88*fade;',
+'    float sh=0.62+0.38*max(dot(bw,normalize(vec3(0.45,0.8,0.6))),0.0)+0.12*max(dot(bw,normalize(vec3(-0.6,-0.3,-0.5))),0.0);',
+'    col*=sh;',
+'  }',
+'  gl_FragColor=vec4(col,1.0);',
+'}'
+].join('\n');
+const VS='varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.0,1.0);}';
+const bigMesh=new THREE.Mesh(new THREE.PlaneGeometry(2,2),new THREE.ShaderMaterial({uniforms:bigU,vertexShader:VS,fragmentShader:FS,transparent:true,depthTest:false,depthWrite:false}));
+bigMesh.frustumCulled=false;
+function uploadMoves(all){
+  const arr=new Float32Array(all.length*4);
+  all.forEach(function(m,i){arr[4*i]=m.a;arr[4*i+1]=m.lo;arr[4*i+2]=m.hi;arr[4*i+3]=m.s;});
+  const t=new THREE.DataTexture(arr,all.length,1,THREE.RGBAFormat,THREE.FloatType);
+  t.minFilter=t.magFilter=THREE.NearestFilter;t.generateMipmaps=false;t.needsUpdate=true;
+  if(bigU.uMoves.value!==dummyTex)bigU.uMoves.value.dispose();
+  bigU.uMoves.value=t;bigU.uMW.value=all.length;
+}
+function buildBig(n){
+  dispose(inst);dispose(cub);dispose(body);inst=null;cub=null;body=null;Mc=null;
+  const changed=N!==CAP;N=CAP;
+  bigU.uN.value=n;bigU.uK.value=0;bigU.uHas.value=0;
+  if(!bigMesh.parent)scene.add(bigMesh);
+  if(changed)fitDist();else setLimits();
+}
+function build(n){
+  if(bigMesh.parent)scene.remove(bigMesh);
+  dispose(inst);dispose(cub);dispose(body);cub=null;Mc=null;
+  N=n;H=(N-1)/2;T=6*N*N;
+  P=new Float32Array(3*T);U=new Float32Array(3*T);V=new Float32Array(3*T);Nn=new Float32Array(3*T);
+  body=new THREE.Mesh(new THREE.BoxGeometry(N-0.6,N-0.6,N-0.6),new THREE.MeshBasicMaterial({color:0x050506}));
+  scene.add(body);
+  inst=new THREE.InstancedMesh(new THREE.PlaneGeometry(1,1),new THREE.MeshLambertMaterial({side:THREE.DoubleSide}),T);
+  inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);inst.frustumCulled=false;scene.add(inst);
+  M=inst.instanceMatrix.array;
+  if(N<=24){
+    cub=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshLambertMaterial({color:0x0a0a0c}),T);
+    cub.instanceMatrix.setUsage(THREE.DynamicDrawUsage);cub.frustumCulled=false;scene.add(cub);
+    Mc=cub.instanceMatrix.array;
+  }
+  let k=0;
+  for(let f=0;f<6;f++){
+    const a=f>>1,sg=(f&1)?-1:1,b=(a+1)%3,c=(a+2)%3;
+    col.setHex(COLORS[f]);
+    for(let i=0;i<N;i++)for(let j=0;j<N;j++,k++){
+      const o=3*k;
+      P[o+a]=sg*H;P[o+b]=i-H;P[o+c]=j-H;Nn[o+a]=sg;U[o+b]=1;V[o+c]=sg;
+      inst.setColorAt(k,col);
+    }
+  }
+  for(let q=0;q<T;q++)writeState(q);
+  flush();
+}
+function flush(){inst.instanceMatrix.needsUpdate=true;if(cub)cub.instanceMatrix.needsUpdate=true;dirty=false;}
+function rot(arr,o,a,c,s){
+  const b=(a+1)%3,d=(a+2)%3,vb=arr[o+b],vd=arr[o+d];
+  arr[o+b]=c*vb-s*vd;arr[o+d]=s*vb+c*vd;
+}
+function writeM(k,px,py,pz,ux,uy,uz,vx,vy,vz,nx,ny,nz){
+  const m=16*k;
+  M[m]=ux*S;M[m+1]=uy*S;M[m+2]=uz*S;M[m+3]=0;
+  M[m+4]=vx*S;M[m+5]=vy*S;M[m+6]=vz*S;M[m+7]=0;
+  M[m+8]=nx;M[m+9]=ny;M[m+10]=nz;M[m+11]=0;
+  M[m+12]=px+nx*OFF;M[m+13]=py+ny*OFF;M[m+14]=pz+nz*OFF;M[m+15]=1;
+  if(Mc){
+    const c=0.97;
+    Mc[m]=ux*c;Mc[m+1]=uy*c;Mc[m+2]=uz*c;Mc[m+3]=0;
+    Mc[m+4]=vx*c;Mc[m+5]=vy*c;Mc[m+6]=vz*c;Mc[m+7]=0;
+    Mc[m+8]=nx*c;Mc[m+9]=ny*c;Mc[m+10]=nz*c;Mc[m+11]=0;
+    Mc[m+12]=px;Mc[m+13]=py;Mc[m+14]=pz;Mc[m+15]=1;
+  }
+}
+function writeState(k){
+  const o=3*k;
+  writeM(k,P[o],P[o+1],P[o+2],U[o],U[o+1],U[o+2],V[o],V[o+1],V[o+2],Nn[o],Nn[o+1],Nn[o+2]);
+}
+function layerList(mv){
+  const out=[],a=mv.a;
+  for(let k=0;k<T;k++){const l=(P[3*k+a]+H+0.5)|0;if(l>=mv.lo&&l<=mv.hi)out.push(k);}
+  return out;
+}
+function applyMove(mv,list){
+  for(let i=0;i<list.length;i++){
+    const o=3*list[i];
+    rot(P,o,mv.a,0,mv.s);rot(U,o,mv.a,0,mv.s);rot(V,o,mv.a,0,mv.s);rot(Nn,o,mv.a,0,mv.s);
+    writeState(list[i]);
+  }
+}
+const tmp=new Float32Array(12);
+function writePartial(mv,list,ang){
+  const c=Math.cos(ang),s=Math.sin(ang);
+  for(let i=0;i<list.length;i++){
+    const k=list[i],o=3*k;
+    for(let q=0;q<3;q++){tmp[q]=P[o+q];tmp[3+q]=U[o+q];tmp[6+q]=V[o+q];tmp[9+q]=Nn[o+q];}
+    for(let r=0;r<12;r+=3)rot(tmp,r,mv.a,c,s);
+    writeM(k,tmp[0],tmp[1],tmp[2],tmp[3],tmp[4],tmp[5],tmp[6],tmp[7],tmp[8],tmp[9],tmp[10],tmp[11]);
+  }
+}
+function step(q,p){
+  const len=q.moves.length,tg=len*p,whole=Math.min(len,Math.floor(tg));
+  let did=false;
+  while(q.applied<whole){
+    const mv=q.moves[q.applied];
+    applyMove(mv,(q.ai===q.applied&&q.al)?q.al:layerList(mv));
+    q.applied++;did=true;dirty=true;
+  }
+  const fr=tg-whole;
+  if(q.applied<len&&fr>0){
+    if(q.ai!==q.applied){q.ai=q.applied;q.al=layerList(q.moves[q.applied]);}
+    const mv=q.moves[q.applied];
+    writePartial(mv,q.al,ease(fr)*mv.s*PI2);dirty=true;
+  }
+  return did;
+}
+function makeMoves(count,nn){
+  const maxW=Math.max(1,Math.ceil(nn/4)),list=[];
+  for(let i=0;i<count;i++){
+    let w=1+((Math.random()*maxW)|0);
+    if(nn>1&&w>=nn)w=nn-1;
+    const lo=(Math.random()*(nn-w+1))|0;
+    list.push({a:(Math.random()*3)|0,lo:lo,hi:lo+w-1,s:Math.random()<.5?-1:1});
+  }
+  return list;
+}
+
+/* camera */
+let az=0.85,el=0.45,dist=300,minD=5,maxD=900;
+function setLimits(){minD=N*0.55+1;maxD=N*10+12;dist=clamp(dist,minD,maxD);}
+function fitDist(){dist=(N*2.9+2)/Math.min(1,camera.aspect*1.05);setLimits();}
+function placeCamera(){
+  camera.position.set(dist*Math.cos(el)*Math.sin(az),dist*Math.sin(el),dist*Math.cos(el)*Math.cos(az));
+  camera.lookAt(0,0,0);
+  camera.near=Math.max(dist*0.02,dist-N*0.9);camera.far=dist+N*1.3;
+  camera.updateProjectionMatrix();
+}
+const ptrs=new Map();
+cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);ptrs.set(e.pointerId,[e.clientX,e.clientY]);});
+cv.addEventListener('pointermove',e=>{
+  const o=ptrs.get(e.pointerId);if(!o)return;
+  if(ptrs.size===1){az-=(e.clientX-o[0])*0.007;el=clamp(el+(e.clientY-o[1])*0.007,-1.5,1.5);}
+  else{
+    const other=[...ptrs.entries()].find(r=>r[0]!==e.pointerId)[1];
+    const d0=Math.hypot(o[0]-other[0],o[1]-other[1]),d1=Math.hypot(e.clientX-other[0],e.clientY-other[1]);
+    if(d1>0)dist=clamp(dist*d0/d1,minD,maxD);
+  }
+  ptrs.set(e.pointerId,[e.clientX,e.clientY]);
+});
+['pointerup','pointercancel'].forEach(t=>cv.addEventListener(t,e=>ptrs.delete(e.pointerId)));
+window.addEventListener('wheel',e=>{
+  if(e.target.closest&&e.target.closest('#panel'))return;
+  e.preventDefault();
+  let d=e.deltaY;if(e.deltaMode===1)d*=16;else if(e.deltaMode===2)d*=300;
+  dist=clamp(dist*Math.exp(d*0.0015),minD,maxD);
+},{passive:false});
+function resize(){
+  const w=stage.clientWidth,h=stage.clientHeight;
+  renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix();
+  bigU.uPix.value=2*Math.tan(22.5*Math.PI/180)/(h*renderer.getPixelRatio());
+}
+window.addEventListener('resize',resize);resize();
+
+/* sound */
+let ac=null;
+function tick(f){
+  if(!ac||!$('snd').checked)return;
+  const o=ac.createOscillator(),g=ac.createGain(),t=ac.currentTime;
+  o.type='triangle';o.frequency.value=f;
+  g.gain.setValueAtTime(0.06,t);g.gain.exponentialRampToValueAtTime(0.0001,t+0.09);
+  o.connect(g);g.connect(ac.destination);o.start(t);o.stop(t+0.1);
+}
+
+/* HUD (also painted into the recording) */
+const hs={label:'',cnt:0,prog:0,st:''};
+function setHud(label,cnt,prog,st){
+  hs.label=label;hs.cnt=cnt;hs.prog=prog;hs.st=st;
+  $('label').textContent=label;$('count').textContent=fmt(cnt);
+  $('fill').style.width=(prog*100).toFixed(1)+'%';$('status').textContent=st;
+}
+const LBL='큐브를 맞추느라 돌린 횟수';
+
+/* recording */
+let rec=null,chunks=[],recCv=null,rctx=null,mime='',stopP=null,css=null;
+function recDiscard(){
+  if(rec){rec.ondataavailable=null;rec.onstop=null;try{if(rec.state!=='inactive')rec.stop();}catch(e){}}
+  rec=null;chunks=[];stopP=null;
+}
+function recStart(){
+  recDiscard();
+  if(!window.MediaRecorder||!cv.captureStream)return;
+  mime=['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm','video/mp4'].find(t=>MediaRecorder.isTypeSupported(t));
+  if(!mime)return;
+  const sc=Math.min(1,1280/Math.max(cv.width,cv.height));
+  recCv=document.createElement('canvas');
+  recCv.width=Math.max(2,Math.round(cv.width*sc)&~1);recCv.height=Math.max(2,Math.round(cv.height*sc)&~1);
+  rctx=recCv.getContext('2d');
+  const cs=getComputedStyle(document.body),rs=getComputedStyle(document.documentElement);
+  css={bg:cs.backgroundColor,fg:cs.color,muted:rs.getPropertyValue('--muted').trim()||'#888',track:rs.getPropertyValue('--track').trim()||'#444',acc:rs.getPropertyValue('--accent').trim()||'#e5412d',font:cs.fontFamily};
+  chunks=[];
+  rec=new MediaRecorder(recCv.captureStream(30),{mimeType:mime,videoBitsPerSecond:6000000});
+  rec.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data);};
+  rec.start(1000);
+}
+function drawRec(){
+  const W=recCv.width,Hh=recCv.height,k=Hh/720,x=W/2;
+  rctx.fillStyle=css.bg;rctx.fillRect(0,0,W,Hh);
+  rctx.drawImage(cv,0,0,W,Hh);
+  rctx.textAlign='center';rctx.textBaseline='alphabetic';
+  rctx.fillStyle=css.muted;rctx.font='400 '+(15*k)+'px '+css.font;rctx.fillText(hs.label,x,Hh-136*k);
+  rctx.fillStyle=css.fg;rctx.font='800 '+(64*k)+'px '+css.font;rctx.fillText(fmt(hs.cnt),x,Hh-76*k);
+  const bw=Math.min(560*k,W*0.86),bh=4*k,by=Hh-58*k;
+  rctx.fillStyle=css.track;rctx.fillRect(x-bw/2,by,bw,bh);
+  rctx.fillStyle=css.acc;rctx.fillRect(x-bw/2,by,bw*hs.prog,bh);
+  rctx.fillStyle=css.muted;rctx.font='400 '+(13*k)+'px '+css.font;rctx.fillText(hs.st,x,Hh-28*k);
+}
+function recFinish(){
+  if(rec&&rec.state!=='inactive'){
+    const r=rec;
+    stopP=new Promise(res=>{r.onstop=res;});
+    try{r.stop();}catch(e){}
+  }
+}
+let dl=null;
+try{if(window.claude&&claude.use)claude.use('downloads').then(d=>{dl=d;}).catch(()=>{});}catch(e){}
+async function saveVideo(){
+  if(!rec)return;
+  const btn=$('save');btn.disabled=true;
+  try{
+    if(stopP)await stopP;
+    else if(rec.state!=='inactive'){
+      await new Promise(res=>{rec.addEventListener('dataavailable',()=>setTimeout(res,0),{once:true});rec.requestData();});
+    }
+    const blob=new Blob(chunks,{type:mime.split(';')[0]});
+    const name='cube-'+(run?run.rn:N)+(mime.indexOf('mp4')>=0?'.mp4':'.webm');
+    if(dl){await dl.save({filename:name,data:blob});}
+    else{
+      const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;
+      document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+    }
+  }catch(e){ /* declined or unavailable */ }
+  btn.disabled=!rec;
+}
+
+/* run control */
+let run=null,paused=false,vnow=0;
+function inputs(){
+  const n=clamp(Math.round(+$('n').value)||3,1,MAXN);
+  const auto=Math.round(Math.min(60,18+n*0.45));
+  const m=clamp(Math.round(+$('m').value)||auto,1,(n>CAP&&bigOK)?150:1000);
+  const t=clamp(+$('t').value||30,5,300);
+  return {n:n,m:m,t:t};
+}
+function updateHint(){
+  const c=inputs();
+  $('hint').textContent='한 번 돌리는 시간 약 '+(c.t/c.m).toFixed(2)+'초'+(c.n>CAP?(bigOK?' · '+fmt(CAP)+'을 넘는 크기는 실제 크기 그대로 계산해서 그립니다(섞는 횟수 최대 150)':' · 이 기기에서는 '+fmt(CAP)+'을 넘는 크기를 '+CAP+'×'+CAP+' 격자로 줄여서 보여줍니다'):'');
+}
+['n','m','t'].forEach(id=>$(id).addEventListener('input',updateHint));
+function dimText(n){return '크기 '+fmt(n)+' × '+fmt(n)+' × '+fmt(n);}
+function showCube(n){
+  if(n>CAP&&bigOK){buildBig(n);return;}
+  const v=Math.min(n,CAP),changed=v!==N;
+  build(v);if(changed)fitDist();else setLimits();
+}
+function setPaused(p){
+  paused=p;$('pause').textContent=p?'계속하기':'멈추기';
+  if(rec){try{if(p&&rec.state==='recording')rec.pause();else if(!p&&rec.state==='paused')rec.resume();}catch(e){}}
+}
+function start(){
+  const c=inputs();$('n').value=c.n;$('t').value=c.t;
+  const big=c.n>CAP&&bigOK;
+  showCube(c.n);setPaused(false);
+  const sc=makeMoves(c.m,big?c.n:N);
+  const sol=sc.slice().reverse().map(x=>({a:x.a,lo:x.lo,hi:x.hi,s:-x.s}));
+  const sd=clamp(c.m*0.3,3,10)*1000;
+  vnow=0;
+  run={scr:{moves:sc,applied:0,ai:-1,al:null},sol:{moves:sol,applied:0,ai:-1,al:null},
+       rn:c.n,s0:600,sd:sd,v0:600+sd+1500,vd:c.t*1000,done:false,big:big,m:c.m,all:sc.concat(sol),prev:0};
+  if(big){uploadMoves(run.all);bigU.uK.value=0;bigU.uHas.value=0;}
+  setHud(LBL,0,0,dimText(c.n)+' · 곧 섞기 시작');
+  recStart();
+}
+function reset(){
+  recDiscard();run=null;setPaused(false);vnow=0;
+  const c=inputs();showCube(c.n);
+  setHud(LBL,0,0,dimText(c.n)+' · 시작을 누르면 섞고 맞춥니다');
+}
+$('go').addEventListener('click',function(){
+  if(!ac){try{ac=new (window.AudioContext||window.webkitAudioContext)();}catch(e){ac=null;}}
+  start();
+});
+$('pause').addEventListener('click',function(){if(run&&!run.done)setPaused(!paused);});
+$('reset').addEventListener('click',reset);
+$('save').addEventListener('click',saveVideo);
+
+let last=performance.now();
+function frame(now){
+  requestAnimationFrame(frame);
+  const dt=Math.min((now-last)/1000,0.1);last=now;
+  if($('auto').checked&&ptrs.size===0)az+=dt*0.3;
+  placeCamera();camera.updateMatrixWorld();
+  if(run&&!paused&&!run.done){
+    vnow+=dt*1000;
+    const ps=clamp((vnow-run.s0)/run.sd,0,1),pv=clamp((vnow-run.v0)/run.vd,0,1);
+    let d1,d2;
+    if(run.big){
+      const m=run.m,T2=m*(ps+pv),wh=Math.min(2*m,Math.floor(T2)),fr=T2-wh;
+      d1=wh>run.prev&&wh<=m;d2=wh>run.prev&&wh>m;run.prev=wh;
+      run.scr.applied=Math.min(wh,m);run.sol.applied=Math.max(0,wh-m);
+      bigU.uK.value=wh;
+      if(wh<2*m&&fr>0){const mv=run.all[wh];bigU.uHas.value=1;bigU.uPmv.value.set(mv.a,mv.lo,mv.hi,mv.s);bigU.uAng.value=ease(fr)*mv.s*PI2;}
+      else bigU.uHas.value=0;
+    }else{d1=step(run.scr,ps);d2=step(run.sol,pv);if(dirty)flush();}
+    if(d1)tick(150);
+    if(d2)tick(150+330*pv);
+    if(vnow<run.s0)setHud(LBL,0,0,dimText(run.rn)+' · 곧 섞기 시작');
+    else if(vnow<run.v0)setHud(LBL,0,ps,ps>=1?'섞기 완료. 곧 맞추기 시작':'큐브를 섞고 있습니다');
+    else if(pv<1)setHud(LBL,run.sol.applied,pv,'맞추는 중 '+(pv*run.vd/1000).toFixed(1)+'초 / '+(run.vd/1000)+'초');
+    else{
+      run.done=true;
+      setHud(LBL,run.sol.applied,1,'완성! 모든 면이 맞춰졌습니다.');
+      const r=rec;setTimeout(function(){if(rec===r)recFinish();},1500);
+    }
+  }
+  renderer.render(scene,camera);
+  if(rec&&rec.state==='recording')drawRec();
+  $('pause').disabled=!run||run.done;
+  $('save').disabled=!rec;
+}
+updateHint();
+reset();
+fitDist();
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
